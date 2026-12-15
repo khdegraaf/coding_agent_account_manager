@@ -145,7 +145,11 @@ func (h *Handlers) isolatedQuotaStateFiles(tool, name string) []string {
 	case "grok":
 		files = []string{filepath.Join("home", ".grok", "auth.json")}
 	case "agy":
-		files = []string{filepath.Join("home", ".gemini", "antigravity-cli", "antigravity-oauth-token")}
+		files = []string{
+			filepath.Join("home", ".gemini", "antigravity-cli", authfile.AgyUnifiedTokenFile),
+			filepath.Join("home", ".gemini", "antigravity-cli", authfile.AgyUnifiedTokenSessionFile),
+			filepath.Join("home", ".gemini", "antigravity-cli", authfile.AgyTokenFile),
+		}
 	case "cursor":
 		home := registered.HomePath()
 		paths := authfile.ResolveCursorPaths(home, runtime.GOOS, func(key string) string {

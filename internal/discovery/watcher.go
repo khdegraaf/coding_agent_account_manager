@@ -177,6 +177,15 @@ func NewWatcher(vault *authfile.Vault, config WatcherConfig) (*Watcher, error) {
 				w.codexConfigPath = filepath.Join(filepath.Dir(spec.Path), "config.toml")
 				w.paths[w.codexConfigPath] = append(w.paths[w.codexConfigPath], fileSet.Tool)
 			}
+			if fileSet.Tool == "agy" && filepath.Base(spec.Path) == authfile.AgyTokenFile {
+				dir := filepath.Dir(spec.Path)
+				for _, extra := range []string{
+					filepath.Join(dir, authfile.AgyUnifiedTokenFile),
+					filepath.Join(dir, authfile.AgyUnifiedTokenSessionFile),
+				} {
+					w.paths[extra] = append(w.paths[extra], fileSet.Tool)
+				}
+			}
 		}
 		w.fileSets = append(w.fileSets, fileSet)
 	}

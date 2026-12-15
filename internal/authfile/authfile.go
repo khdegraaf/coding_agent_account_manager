@@ -757,7 +757,11 @@ func (v *Vault) backup(fileSet AuthFileSet, profile string, overwrite bool, expe
 		if err := writeSwitchFile(stagedSpec.Path, data, true); err != nil {
 			return fmt.Errorf("stage %s: %w", spec.Path, err)
 		}
-		originalPaths = append(originalPaths, spec.Path)
+		origPath := spec.Path
+		if fileSet.Tool == "agy" && name == agyTokenFile && agyKeychainPath(fileSet) == "" {
+			origPath = ResolveAgyTokenPath(filepath.Dir(spec.Path))
+		}
+		originalPaths = append(originalPaths, origPath)
 	}
 	if expected != nil {
 		if err := validateClaudeBackupSettingsReadOnly(stagedSet); err != nil {
@@ -1218,6 +1222,8 @@ func validateCredentialFiles(fileSet AuthFileSet, profileDir string) error {
 		path := spec.Path
 		if profileDir != "" {
 			path = filepath.Join(profileDir, filepath.Base(spec.Path))
+		} else if fileSet.Tool == "agy" && filepath.Base(spec.Path) == agyTokenFile {
+			path = ResolveAgyTokenPath(filepath.Dir(spec.Path))
 		}
 		info, err := os.Stat(path)
 		// Validation must recognize the existing Gemini filename without doing
@@ -1724,7 +1730,15 @@ func (v *Vault) restoreWithClaudeIdentity(fileSet AuthFileSet, profile string, s
 		}
 
 		// Copy from vault to original location
-		if err := copyFileWithGuard(srcPath, spec.Path, fileSet.checkNativeStore); err != nil {
+		if fileSet.Tool == "agy" && filename == agyTokenFile && agyKeychainPath(fileSet) == "" {
+			srcData, err := os.ReadFile(srcPath)
+			if err != nil {
+				return fmt.Errorf("read backup %s: %w", srcPath, err)
+			}
+			if err := writeAgyFileTokenWithGuard(spec.Path, srcData, fileSet.checkNativeStore); err != nil {
+				return fmt.Errorf("restore %s: %w", spec.Path, err)
+			}
+		} else if err := copyFileWithGuard(srcPath, spec.Path, fileSet.checkNativeStore); err != nil {
 			return fmt.Errorf("restore %s: %w", spec.Path, err)
 		}
 		restored++
@@ -2125,7 +2139,11 @@ func HasAuthFiles(fileSet AuthFileSet) bool {
 			}
 			continue
 		}
-		if _, err := os.Stat(spec.Path); err == nil {
+		checkPath := spec.Path
+		if fileSet.Tool == "agy" && filepath.Base(spec.Path) == agyTokenFile {
+			checkPath = ResolveAgyTokenPath(filepath.Dir(spec.Path))
+		}
+		if _, err := os.Stat(checkPath); err == nil {
 			if spec.Required {
 				return true
 			}
@@ -2162,6 +2180,12 @@ func clearAuthFilesAfterSettings(fileSet AuthFileSet) error {
 		// logout does not destroy the user's unrelated desktop settings (PR #44).
 		if isClaudeDesktopConfig(fileSet.Tool, spec.Path) {
 			if err := scrubClaudeDesktopTokenCache(spec.Path); err != nil {
+				return err
+			}
+			continue
+		}
+		if fileSet.Tool == "agy" && filepath.Base(spec.Path) == agyTokenFile {
+			if err := removeAgyFileTokens(spec.Path); err != nil {
 				return err
 			}
 			continue

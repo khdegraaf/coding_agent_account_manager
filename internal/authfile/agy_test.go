@@ -660,3 +660,190 @@ func TestAgyFilePublicationRetainsCapturedAuthorityAndSources(t *testing.T) {
 }
 
 var _ = agyFakeCreds
+
+func TestAgy_UnifiedKeychainBackupSwitchRestoreClear(t *testing.T) {
+	items := testutil.FakeKeychain(t)
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_HOME", "")
+
+	tokenWork := `{"auth_method":"consumer","unified":true,"id_token_email":"work@example.com","token":{"access_token":"SYNTHETIC-WORK-U","refresh_token":"SYNTHETIC-WORK-R","expiry":"2030-01-01T00:00:00Z"}}`
+	tokenPersonal := `{"auth_method":"consumer","unified":true,"id_token_email":"personal@example.com","token":{"access_token":"SYNTHETIC-PERS-U","refresh_token":"SYNTHETIC-PERS-R","expiry":"2030-01-01T00:00:00Z"}}`
+	sessionFlag := filepath.Join(home, ".gemini", keychain.AgyUnifiedSessionFlag)
+	if err := os.WriteFile(sessionFlag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testutil.FakeKeychainStore(t, items, keychain.AgyService, keychain.AgyUnifiedAccount, string(keychain.EncodeGoKeyringSecret([]byte(tokenWork))))
+
+	fs := AntigravityAuthFiles()
+	v := NewVault(t.TempDir())
+
+	if !HasAuthFilesReadOnly(fs) {
+		t.Fatal("HasAuthFilesReadOnly() = false for unified keychain agy login")
+	}
+	mirrorPath := filepath.Join(home, ".gemini", "antigravity-cli", agyTokenFile)
+	if _, err := os.Stat(mirrorPath); !os.IsNotExist(err) {
+		t.Fatalf("HasAuthFilesReadOnly() created a disk mirror: %v", err)
+	}
+
+	if err := v.Backup(fs, "work"); err != nil {
+		t.Fatalf("Backup(work): %v", err)
+	}
+	if got := readFixtureFile(t, v.BackupPath("agy", "work", agyTokenFile)); got != tokenWork {
+		t.Fatalf("vault work token = %q, want %q", got, tokenWork)
+	}
+
+	testutil.FakeKeychainStore(t, items, keychain.AgyService, keychain.AgyUnifiedAccount, string(keychain.EncodeGoKeyringSecret([]byte(tokenPersonal))))
+	if err := v.Backup(fs, "personal"); err != nil {
+		t.Fatalf("Backup(personal): %v", err)
+	}
+
+	obs, err := v.ObserveAgyAuth(fs)
+	if err != nil || !obs.LoggedIn || obs.ActiveProfile != "personal" || obs.Identity == nil || obs.Identity.Email != "personal@example.com" {
+		t.Fatalf("ObserveAgyAuth() = (%+v, %v), want personal", obs, err)
+	}
+
+	if _, err := v.Switch(fs, "work", SwitchOptions{BackupMode: "smart"}); err != nil {
+		t.Fatalf("Switch(work): %v", err)
+	}
+	acct, gotKC, err := keychain.ReadAgyWithAccount()
+	if err != nil || acct != keychain.AgyUnifiedAccount || string(gotKC) != tokenWork {
+		t.Fatalf("ReadAgyWithAccount() after Switch = (%q, %q, %v), want unified work", acct, gotKC, err)
+	}
+	if _, err := os.Stat(sessionFlag); err != nil {
+		t.Fatalf("unified session marker missing after Switch: %v", err)
+	}
+
+	if err := ClearAuthFiles(fs); err != nil {
+		t.Fatalf("ClearAuthFiles(): %v", err)
+	}
+	if _, ok := testutil.FakeKeychainReadAccount(t, items, keychain.AgyService, keychain.AgyUnifiedAccount); ok {
+		t.Fatal("ClearAuthFiles() left antigravity-unified in keychain")
+	}
+	if _, err := os.Stat(sessionFlag); !os.IsNotExist(err) {
+		t.Fatalf("ClearAuthFiles() left unified session marker: %v", err)
+	}
+	if HasAuthFiles(fs) {
+		t.Fatal("HasAuthFiles() = true after ClearAuthFiles")
+	}
+}
+
+func TestAgy_UnifiedFileBackedBackupSwitchRestoreClear(t *testing.T) {
+	items := testutil.FakeKeychain(t)
+	home := filepath.Join(t.TempDir(), "home")
+	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_HOME", "")
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+	t.Setenv("CAAM_FAKE_KEYCHAIN_LOCKED", "1")
+
+	const desktop = `{"auth_method":"consumer","unified":true,"token":{"access_token":"SYNTHETIC-DESKTOP"}}`
+	testutil.FakeKeychainStore(t, items, keychain.AgyService, keychain.AgyUnifiedAccount, desktop)
+
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cliDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unifiedPath := filepath.Join(cliDir, AgyUnifiedTokenFile)
+	sessionPath := filepath.Join(cliDir, AgyUnifiedTokenSessionFile)
+	legacyPath := filepath.Join(cliDir, AgyTokenFile)
+
+	tokenA := `{"auth_method":"consumer","unified":true,"id_token_email":"a@example.com","token":{"access_token":"SYNTHETIC-A","refresh_token":"SYNTHETIC-RA","expiry":"2030-01-01T00:00:00Z"}}`
+	tokenB := `{"auth_method":"consumer","unified":true,"id_token_email":"b@example.com","token":{"access_token":"SYNTHETIC-B","refresh_token":"SYNTHETIC-RB","expiry":"2030-01-01T00:00:00Z"}}`
+	tokenLegacy := `{"auth_method":"oauth","id_token_email":"legacy@example.com","token":{"access_token":"SYNTHETIC-L","refresh_token":"SYNTHETIC-RL"}}`
+
+	fs := AntigravityAuthFiles()
+	v := NewVault(t.TempDir())
+
+	// Without the unified session marker, agy ignores antigravity-oauth-token-unified.
+	writeFixtureFile(t, unifiedPath, tokenA)
+	if HasAuthFilesReadOnly(fs) {
+		t.Fatal("HasAuthFilesReadOnly() = true without unified session marker")
+	}
+
+	// With the unified session marker present, unified wins even if a stale legacy file exists.
+	writeFixtureFile(t, sessionPath, "")
+	writeFixtureFile(t, legacyPath, tokenLegacy)
+	if !HasAuthFilesReadOnly(fs) || !HasAuthFiles(fs) {
+		t.Fatal("expected unified file-backed agy login to be detected")
+	}
+	if err := v.Backup(fs, "acct-a"); err != nil {
+		t.Fatalf("Backup(acct-a): %v", err)
+	}
+	if got := readFixtureFile(t, v.BackupPath("agy", "acct-a", agyTokenFile)); got != tokenA {
+		t.Fatalf("vault acct-a = %q, want %q", got, tokenA)
+	}
+
+	// Save a second unified account and a legacy account in the vault.
+	writeFixtureFile(t, unifiedPath, tokenB)
+	if err := v.Backup(fs, "acct-b"); err != nil {
+		t.Fatalf("Backup(acct-b): %v", err)
+	}
+	if err := os.Remove(sessionPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Backup(fs, "acct-legacy"); err != nil {
+		t.Fatalf("Backup(acct-legacy): %v", err)
+	}
+
+	// Switch legacy -> unified (acct-a): writes unified + session marker, removes legacy.
+	if _, err := v.Switch(fs, "acct-a", SwitchOptions{BackupMode: "smart"}); err != nil {
+		t.Fatalf("Switch(acct-a): %v", err)
+	}
+	if got := readFixtureFile(t, unifiedPath); got != tokenA {
+		t.Fatalf("unified file after Switch(acct-a) = %q, want %q", got, tokenA)
+	}
+	if _, err := os.Stat(sessionPath); err != nil {
+		t.Fatalf("unified session marker missing after Switch(acct-a): %v", err)
+	}
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("stale legacy file still present after Switch(acct-a): %v", err)
+	}
+
+	// Switch unified (acct-a) -> unified (acct-b).
+	if _, err := v.Switch(fs, "acct-b", SwitchOptions{BackupMode: "smart"}); err != nil {
+		t.Fatalf("Switch(acct-b): %v", err)
+	}
+	if got := readFixtureFile(t, unifiedPath); got != tokenB {
+		t.Fatalf("unified file after Switch(acct-b) = %q, want %q", got, tokenB)
+	}
+	obs, err := v.ObserveAgyAuth(fs)
+	if err != nil || !obs.LoggedIn || obs.ActiveProfile != "acct-b" {
+		t.Fatalf("ObserveAgyAuth() = (%+v, %v), want acct-b", obs, err)
+	}
+
+	// Switch unified -> legacy: writes legacy, removes unified + session marker.
+	if _, err := v.Switch(fs, "acct-legacy", SwitchOptions{BackupMode: "smart"}); err != nil {
+		t.Fatalf("Switch(acct-legacy): %v", err)
+	}
+	if got := readFixtureFile(t, legacyPath); got != tokenLegacy {
+		t.Fatalf("legacy file after Switch(acct-legacy) = %q, want %q", got, tokenLegacy)
+	}
+	if _, err := os.Stat(sessionPath); !os.IsNotExist(err) {
+		t.Fatalf("unified session marker left behind after Switch(acct-legacy): %v", err)
+	}
+	if _, err := os.Stat(unifiedPath); !os.IsNotExist(err) {
+		t.Fatalf("unified token left behind after Switch(acct-legacy): %v", err)
+	}
+
+	// Restore unified directly and ClearAuthFiles removes all three files without touching keychain.
+	if err := v.Restore(fs, "acct-a"); err != nil {
+		t.Fatalf("Restore(acct-a): %v", err)
+	}
+	if got := readFixtureFile(t, unifiedPath); got != tokenA {
+		t.Fatalf("Restore(acct-a) unified file = %q, want %q", got, tokenA)
+	}
+	if err := ClearAuthFiles(fs); err != nil {
+		t.Fatalf("ClearAuthFiles(): %v", err)
+	}
+	for _, p := range []string{legacyPath, unifiedPath, sessionPath} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("ClearAuthFiles() left %s behind: %v", p, err)
+		}
+	}
+	if got, ok := testutil.FakeKeychainReadAccount(t, items, keychain.AgyService, keychain.AgyUnifiedAccount); !ok || got != desktop {
+		t.Fatal("file-backed unified operations modified the desktop keychain")
+	}
+}

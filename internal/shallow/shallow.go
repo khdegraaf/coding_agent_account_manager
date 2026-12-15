@@ -58,6 +58,7 @@ import (
 	"github.com/Dicklesworthstone/coding_agent_account_manager/internal/claudesettings"
 	"github.com/Dicklesworthstone/coding_agent_account_manager/internal/codexconfig"
 	"github.com/Dicklesworthstone/coding_agent_account_manager/internal/identity"
+	"github.com/Dicklesworthstone/coding_agent_account_manager/internal/keychain"
 )
 
 // ProfileMetaFilename is the JSON sidecar that records when/where the
@@ -182,7 +183,10 @@ func layoutFor(provider string) (*providerLayout, error) {
 			realDirs: []string{".gemini", ".gemini/antigravity-cli"},
 			realEntries: []string{
 				".gemini/antigravity-cli/antigravity-oauth-token",
+				".gemini/antigravity-cli/antigravity-oauth-token-unified",
+				".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
 				".gemini/antigravity-cli/settings.json", // private configuration, seeded from real HOME
+				".gemini/antigravity-unified-session",
 				".gemini/google_accounts.json",
 				".gemini/oauth_creds.json",
 				ProfileMetaFilename,
@@ -690,6 +694,22 @@ func (m *Manager) writeRealFiles(home string, layout *providerLayout, opts Creat
 			return err
 		}
 	case "agy":
+		if opts.CredentialSource != "" {
+			if data, err := os.ReadFile(primary); err == nil && keychain.IsUnifiedAgyPayload(data) {
+				cliDir := filepath.Dir(primary)
+				unifiedPath := filepath.Join(cliDir, authfile.AgyUnifiedTokenFile)
+				sessionPath := filepath.Join(cliDir, authfile.AgyUnifiedTokenSessionFile)
+				if err := writeFileAtomic(unifiedPath, data, 0o600); err != nil {
+					return fmt.Errorf("write unified agy credentials: %w", err)
+				}
+				if err := writeFileAtomic(sessionPath, nil, 0o600); err != nil {
+					return fmt.Errorf("write unified agy session marker: %w", err)
+				}
+				if err := os.Remove(primary); err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("remove legacy agy credential placeholder: %w", err)
+				}
+			}
+		}
 		if err := m.writeExtraSources(home, layout, opts); err != nil {
 			return err
 		}
@@ -2062,6 +2082,9 @@ func (m *Manager) CredentialPath(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if provider == "agy" {
+		return authfile.ResolveAgyTokenPath(filepath.Join(home, ".gemini", "antigravity-cli")), nil
+	}
 	return filepath.Join(home, filepath.FromSlash(layout.primaryCredRel)), nil
 }
 
@@ -2206,10 +2229,19 @@ func layoutIsRealOnDisk(home string, layout *providerLayout) bool {
 	}
 	// The primary credential must be a real (non-symlink) regular file.
 	st, err := os.Lstat(filepath.Join(home, filepath.FromSlash(layout.primaryCredRel)))
-	if err != nil || st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
-		return false
+	if err == nil && st.Mode()&os.ModeSymlink == 0 && !st.IsDir() {
+		return true
 	}
-	return true
+	if layout.provider == "agy" {
+		cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+		ust, uerr := os.Lstat(filepath.Join(cliDir, authfile.AgyUnifiedTokenFile))
+		sst, serr := os.Lstat(filepath.Join(cliDir, authfile.AgyUnifiedTokenSessionFile))
+		if uerr == nil && ust.Mode()&os.ModeSymlink == 0 && !ust.IsDir() &&
+			serr == nil && sst.Mode()&os.ModeSymlink == 0 && !sst.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // assertSafeProfileHome verifies that home is a legitimate location for a

@@ -596,6 +596,9 @@ func (s *LiveAuthSnapshot) ReadOAuthCredential() (name, path string, data []byte
 		for _, spec := range s.fileSet.Files {
 			if filepath.Base(spec.Path) == name {
 				path = spec.Path
+				if s.fileSet.Tool == "agy" && name == agyTokenFile {
+					path = ResolveAgyTokenPath(filepath.Dir(spec.Path))
+				}
 				break
 			}
 		}
@@ -1311,13 +1314,21 @@ func publishGuardedSwitch(fileSet AuthFileSet, before, after *LiveAuthSnapshot, 
 			if err := os.MkdirAll(filepath.Dir(spec.Path), 0700); err != nil {
 				return fmt.Errorf("create authentication directory: %w", err)
 			}
-			if err := writeSwitchFileWithGuard(spec.Path, desired, false, check); err != nil {
+			if fileSet.Tool == "agy" && name == agyTokenFile && agyKeychainPath(fileSet) == "" {
+				if err := writeAgyFileTokenWithGuard(spec.Path, desired, check); err != nil {
+					return fmt.Errorf("publish %s: %w", name, err)
+				}
+			} else if err := writeSwitchFileWithGuard(spec.Path, desired, false, check); err != nil {
 				return fmt.Errorf("publish %s: %w", name, err)
 			}
 			expected.state.files[name] = desired
 			expected.state.nativeFiles[name] = desired
 		} else {
-			if err := os.Remove(spec.Path); err != nil {
+			if fileSet.Tool == "agy" && name == agyTokenFile && agyKeychainPath(fileSet) == "" {
+				if err := removeAgyFileTokens(spec.Path); err != nil {
+					return fmt.Errorf("restore absence of %s: %w", name, err)
+				}
+			} else if err := os.Remove(spec.Path); err != nil {
 				return fmt.Errorf("restore absence of %s: %w", name, err)
 			}
 			delete(expected.state.files, name)
@@ -1896,6 +1907,8 @@ func readSwitchStateLimited(fileSet AuthFileSet, profileDir string, maxFileBytes
 		path := spec.Path
 		if profileDir != "" {
 			path = filepath.Join(profileDir, name)
+		} else if fileSet.Tool == "agy" && name == agyTokenFile {
+			path = ResolveAgyTokenPath(filepath.Dir(spec.Path))
 		}
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) && profileDir != "" && fileSet.Tool == "gemini" && name == "oauth_creds.json" {

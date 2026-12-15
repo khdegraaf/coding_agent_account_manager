@@ -164,7 +164,7 @@ func (l credentialLookup) candidatePaths(namespace, provider, name string) []str
 			if home == "" {
 				home = filepath.Join(l.LiveHome, ".gemini")
 			}
-			return []string{filepath.Join(home, "antigravity-cli", "antigravity-oauth-token")}
+			return []string{authfile.ResolveAgyTokenPath(filepath.Join(home, "antigravity-cli"))}
 		case "grok":
 			home := getenv("GROK_HOME")
 			if home == "" {
@@ -217,7 +217,7 @@ func (l credentialLookup) candidatePaths(namespace, provider, name string) []str
 		case "grok":
 			return []string{filepath.Join(prof.HomePath(), ".grok", "auth.json")}
 		case "agy":
-			return []string{filepath.Join(prof.HomePath(), ".gemini", "antigravity-cli", "antigravity-oauth-token")}
+			return []string{authfile.ResolveAgyTokenPath(filepath.Join(prof.HomePath(), ".gemini", "antigravity-cli"))}
 		case "cursor":
 			// The provider pins environment roots to this HOME's defaults.
 			// Use the same platform resolver, never the caller's environment
