@@ -1970,9 +1970,13 @@ Examples:
 				fileSet := tools[tool]()
 				rec := PathsToolRecord{Tool: tool, Files: make([]PathsFileRecord, 0, len(fileSet.Files))}
 				for _, spec := range fileSet.Files {
-					_, statErr := os.Stat(spec.Path)
+					path := spec.Path
+					if tool == "agy" && filepath.Base(spec.Path) == authfile.AgyTokenFile {
+						path = authfile.ResolveAgyTokenPath(filepath.Dir(spec.Path))
+					}
+					_, statErr := os.Stat(path)
 					rec.Files = append(rec.Files, PathsFileRecord{
-						Path:        spec.Path,
+						Path:        path,
 						Exists:      statErr == nil,
 						Required:    spec.Required,
 						Description: spec.Description,
@@ -1992,15 +1996,19 @@ Examples:
 			fileSet := tools[tool]()
 			fmt.Printf("%s:\n", tool)
 			for _, spec := range fileSet.Files {
+				path := spec.Path
+				if tool == "agy" && filepath.Base(spec.Path) == authfile.AgyTokenFile {
+					path = authfile.ResolveAgyTokenPath(filepath.Dir(spec.Path))
+				}
 				exists := "missing"
-				if _, err := os.Stat(spec.Path); err == nil {
+				if _, err := os.Stat(path); err == nil {
 					exists = "exists"
 				}
 				required := ""
 				if spec.Required {
 					required = " (required)"
 				}
-				fmt.Printf("  [%s] %s%s\n", exists, spec.Path, required)
+				fmt.Printf("  [%s] %s%s\n", exists, path, required)
 				fmt.Printf("         %s\n", spec.Description)
 			}
 			if status, label, desc := toolKeychainPathStatus(tool); status != "" {
@@ -2036,13 +2044,13 @@ func toolKeychainPathStatus(tool string) (status, label, desc string) {
 		if !keychain.AgyEnabled() {
 			return "", "", ""
 		}
-		_, err := keychain.ReadAgy()
+		account, _, err := keychain.ReadAgyWithAccount()
 		switch {
 		case err == nil:
-			return "exists", fmt.Sprintf("macOS login keychain (service %q, account %q)", keychain.AgyService, keychain.AgyAccount),
+			return "exists", fmt.Sprintf("macOS login keychain (service %q, account %q)", keychain.AgyService, account),
 				"Antigravity CLI OAuth token (authoritative on macOS desktop; mirrored to antigravity-oauth-token)"
 		case errors.Is(err, keychain.ErrDenied):
-			return "denied", fmt.Sprintf("macOS login keychain (service %q, account %q)", keychain.AgyService, keychain.AgyAccount),
+			return "denied", fmt.Sprintf("macOS login keychain (service %q, account %q)", keychain.AgyService, account),
 				"Unlock the macOS login keychain for this session. For an existing file-backed login, set AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 for both agy and caam."
 		}
 	}

@@ -769,8 +769,8 @@ func fetchAgyCurrentQuota(ctx context.Context, v *authfile.Vault, fileSet authfi
 	}
 	var livePath string
 	for _, spec := range fileSet.Files {
-		if filepath.Base(spec.Path) == "antigravity-oauth-token" {
-			livePath = spec.Path
+		if filepath.Base(spec.Path) == authfile.AgyTokenFile {
+			livePath = authfile.ResolveAgyTokenPath(filepath.Dir(spec.Path))
 			break
 		}
 	}

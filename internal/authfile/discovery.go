@@ -1125,7 +1125,7 @@ func inspectDiscovery(fileSet AuthFileSet, state switchState) (discoverySnapshot
 // identity alone are never evidence of a login, including in required files.
 func discoveryMaterial(tool, name string, data []byte) ([]byte, error) {
 	if tool == "agy" {
-		if name != "antigravity-oauth-token" {
+		if !IsAgyTokenFilename(name) {
 			return nil, nil
 		}
 		trimmed := bytes.TrimSpace(data)
@@ -1354,7 +1354,9 @@ func ValidateAgyGrant(data []byte) error {
 		}
 		return nil
 	}
-	if account.Method != "oauth" && account.Method != "oauth-personal" {
+	switch account.Method {
+	case "oauth", "oauth-personal", "consumer", "enterprise", "workspace", "business", "gcp", "wif":
+	default:
 		return fmt.Errorf("unsupported Antigravity authentication method")
 	}
 	root, err := strictCredentialObject(data)

@@ -169,7 +169,86 @@ func clearClaudeKeychain(fileSet AuthFileSet) error {
 	return nil
 }
 
-const agyTokenFile = "antigravity-oauth-token"
+const (
+	// AgyTokenFile is the canonical vault filename and legacy on-disk filename
+	// for the Antigravity CLI OAuth token.
+	AgyTokenFile = "antigravity-oauth-token"
+	// AgyUnifiedTokenFile is the file-backed token filename written by
+	// Antigravity CLI's unified Google OAuth flow (when AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+	// or on Linux without a keyring).
+	AgyUnifiedTokenFile = "antigravity-oauth-token-unified"
+	// AgyUnifiedTokenSessionFile is the 0-byte marker file alongside
+	// AgyUnifiedTokenFile that tells file-backed agy to read the unified slot.
+	AgyUnifiedTokenSessionFile = "antigravity-oauth-token-unified-session"
+
+	agyTokenFile = AgyTokenFile
+)
+
+// IsAgyTokenFilename reports whether name is either the canonical/legacy or
+// unified Antigravity OAuth token filename.
+func IsAgyTokenFilename(name string) bool {
+	return name == AgyTokenFile || name == AgyUnifiedTokenFile
+}
+
+// ResolveAgyTokenPath returns the active file-backed Antigravity OAuth token
+// path under antigravityDir. When both antigravity-oauth-token-unified-session
+// and antigravity-oauth-token-unified exist as regular files, agy reads the
+// unified slot; otherwise it falls back to legacy antigravity-oauth-token.
+func ResolveAgyTokenPath(antigravityDir string) string {
+	sessionPath := filepath.Join(antigravityDir, AgyUnifiedTokenSessionFile)
+	unifiedPath := filepath.Join(antigravityDir, AgyUnifiedTokenFile)
+	if fileExists(sessionPath) && fileExists(unifiedPath) {
+		return unifiedPath
+	}
+	return filepath.Join(antigravityDir, AgyTokenFile)
+}
+
+// writeAgyFileTokenWithGuard publishes data to the appropriate file-backed agy
+// slot (unified + session marker when data carries "unified": true, otherwise
+// legacy) while preserving atomic slot switching and clearing the inactive slot.
+func writeAgyFileTokenWithGuard(legacyPath string, data []byte, guard func() error) error {
+	dir := filepath.Dir(legacyPath)
+	unifiedPath := filepath.Join(dir, AgyUnifiedTokenFile)
+	sessionPath := filepath.Join(dir, AgyUnifiedTokenSessionFile)
+	if keychain.IsUnifiedAgyPayload(data) {
+		if err := writeSwitchFileWithGuard(unifiedPath, data, false, guard); err != nil {
+			return err
+		}
+		if err := writeSwitchFile(sessionPath, nil, false); err != nil {
+			return err
+		}
+		if err := os.Remove(legacyPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := writeSwitchFileWithGuard(legacyPath, data, false, guard); err != nil {
+		return err
+	}
+	if err := os.Remove(sessionPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Remove(unifiedPath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// removeAgyFileTokens deletes both legacy and unified file-backed agy token
+// artifacts (including the unified session marker).
+func removeAgyFileTokens(legacyPath string) error {
+	dir := filepath.Dir(legacyPath)
+	for _, path := range []string{
+		legacyPath,
+		filepath.Join(dir, AgyUnifiedTokenFile),
+		filepath.Join(dir, AgyUnifiedTokenSessionFile),
+	} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove %s: %w", path, err)
+		}
+	}
+	return nil
+}
 
 // agyKeychainPath returns the Antigravity token path the macOS login keychain
 // should be bridged to, or "" when the bridge does not apply (issue #140).

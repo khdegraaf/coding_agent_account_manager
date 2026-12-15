@@ -806,3 +806,70 @@ func TestPathHelpers(t *testing.T) {
 func TestProviderInterface(t *testing.T) {
 	var _ provider.Provider = (*Provider)(nil)
 }
+
+func TestUnifiedAgyProfileLifecycleAndDetection(t *testing.T) {
+	const unifiedToken = `{"auth_method":"consumer","unified":true,"id_token_email":"unified@example.com","token":{"access_token":"SYNTHETIC-U-ACCESS","refresh_token":"SYNTHETIC-U-REFRESH","expiry":"2030-01-01T00:00:00Z"}}`
+	p := New()
+
+	// Isolated profile with unified token + session marker reports logged in and valid.
+	prof := &profile.Profile{Name: "unified", Provider: "agy", BasePath: t.TempDir()}
+	if err := p.PrepareProfile(context.Background(), prof); err != nil {
+		t.Fatal(err)
+	}
+	cliDir := filepath.Join(prof.HomePath(), ".gemini", "antigravity-cli")
+	unifiedPath := filepath.Join(cliDir, authfile.AgyUnifiedTokenFile)
+	sessionPath := filepath.Join(cliDir, authfile.AgyUnifiedTokenSessionFile)
+	if err := os.WriteFile(unifiedPath, []byte(unifiedToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := p.Status(context.Background(), prof)
+	if err != nil || !st.LoggedIn || st.AccountID != "unified@example.com" {
+		t.Fatalf("Status() = (%+v, %v), want logged in as unified@example.com", st, err)
+	}
+	val, err := p.ValidateToken(context.Background(), prof, true)
+	if err != nil || !val.Valid {
+		t.Fatalf("ValidateToken() = (%+v, %v), want valid", val, err)
+	}
+
+	// Logout clears both unified token and session marker.
+	if err := p.Logout(context.Background(), prof); err != nil {
+		t.Fatalf("Logout(): %v", err)
+	}
+	for _, path := range []string{unifiedPath, sessionPath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("Logout() left %s behind: %v", path, err)
+		}
+	}
+
+	// DetectExistingAuth finds file-backed unified token under GEMINI_HOME.
+	gemHome := filepath.Join(t.TempDir(), ".gemini")
+	t.Setenv("GEMINI_HOME", gemHome)
+	nativeDir := filepath.Join(gemHome, "antigravity-cli")
+	if err := os.MkdirAll(nativeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nativeUnified := filepath.Join(nativeDir, authfile.AgyUnifiedTokenFile)
+	if err := os.WriteFile(nativeUnified, []byte(unifiedToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nativeDir, authfile.AgyUnifiedTokenSessionFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	det, err := p.DetectExistingAuth()
+	if err != nil || !det.Found || det.Primary == nil || det.Primary.Path != nativeUnified {
+		t.Fatalf("DetectExistingAuth() = (%+v, %v), want primary %q", det, err, nativeUnified)
+	}
+
+	// ImportAuth writes unified token + session marker into destination profile.
+	imported, err := p.ImportAuth(context.Background(), nativeUnified, prof)
+	if err != nil || len(imported) != 1 || imported[0] != unifiedPath {
+		t.Fatalf("ImportAuth() = (%v, %v), want [%q]", imported, err, unifiedPath)
+	}
+	if _, err := os.Stat(sessionPath); err != nil {
+		t.Fatalf("ImportAuth() did not create unified session marker: %v", err)
+	}
+}

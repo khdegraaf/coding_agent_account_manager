@@ -469,6 +469,58 @@ func TestCreateAgyProfile(t *testing.T) {
 	}
 }
 
+func TestCreateAgyUnifiedProfile(t *testing.T) {
+	home := multiHome(t)
+	// Simulate unified auth files in real HOME so we prove they are never symlinked.
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "antigravity-unified-session"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified"), []byte("HOST-UNIFIED"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified-session"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "homes"), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unified = `{"auth_method":"consumer","unified":true,"id_token_email":"alice@example.com","token":{"access_token":"SYNTHETIC-ALICE"}}`
+	token := credSource(t, unified)
+	got, err := mgr.Create("agy-unified", CreateOptions{
+		Provider:            "agy",
+		CredentialSource:    token,
+		CredentialFromLabel: "vault:agy/alice",
+	})
+	if err != nil {
+		t.Fatalf("Create(unified): %v", err)
+	}
+	unifiedDst := filepath.Join(got, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
+	sessionDst := filepath.Join(got, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified-session")
+	legacyDst := filepath.Join(got, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	mustNotSymlink(t, unifiedDst, "antigravity-oauth-token-unified")
+	mustNotSymlink(t, sessionDst, "antigravity-oauth-token-unified-session")
+	if body, err := os.ReadFile(unifiedDst); err != nil || string(body) != unified {
+		t.Fatalf("unified token = %q (err=%v), want %q", body, err, unified)
+	}
+	if _, err := os.Lstat(legacyDst); !os.IsNotExist(err) {
+		t.Fatalf("legacy placeholder left alongside unified shallow token: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(got, ".gemini", "antigravity-unified-session")); !os.IsNotExist(err) {
+		t.Fatalf("host antigravity-unified-session leaked into shallow HOME: %v", err)
+	}
+	if cp, err := mgr.CredentialPath("agy-unified"); err != nil || cp != unifiedDst {
+		t.Fatalf("CredentialPath = (%q, %v), want %q", cp, err, unifiedDst)
+	}
+	// Verify layoutIsRealOnDisk accepts unified shallow profiles even without metadata.
+	if err := os.Remove(filepath.Join(got, ProfileMetaFilename)); err != nil {
+		t.Fatal(err)
+	}
+	if prov, err := mgr.ResolveProvider("agy-unified"); err != nil || prov != "agy" {
+		t.Fatalf("ResolveProvider without metadata = (%q, %v), want agy", prov, err)
+	}
+}
+
 func TestCreateAgyInvalidSettingsPreservesExistingProfile(t *testing.T) {
 	home := multiHome(t)
 	mgr, err := NewManager(filepath.Join(t.TempDir(), "homes"), home)

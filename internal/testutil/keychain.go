@@ -53,43 +53,76 @@ if [ "$CAAM_FAKE_KEYCHAIN_LOCKED" = "1" ]; then
   exit 36
 fi
 
-# Items are keyed by service; the account is stored alongside so a
-# service-only lookup still resolves one.
-slug=$(printf '%s' "$service" | tr -c 'A-Za-z0-9' '_')
-item="$dir/$slug.secret"
-acctfile="$dir/$slug.account"
+# Items for Claude Code use the legacy service-only filename
+# ($svc_slug.secret) because several tests rotate or retire that file directly
+# on disk. Multi-account services (such as gemini with "antigravity" and
+# "antigravity-unified") key items by (service, account) so accounts can coexist.
+svc_slug=$(printf '%s' "$service" | tr -c 'A-Za-z0-9' '_')
+acct_slug=$(printf '%s' "$account" | tr -c 'A-Za-z0-9' '_')
+
+resolve_item_path() {
+  if [ "$service" = "Claude Code-credentials" ] || [ -z "$account" ]; then
+    printf '%s' "$dir/$svc_slug"
+  else
+    printf '%s' "$dir/${svc_slug}__${acct_slug}"
+  fi
+}
+
+find_existing_base() {
+  if [ -n "$account" ]; then
+    base="$dir/${svc_slug}__${acct_slug}"
+    if [ -f "$base.secret" ]; then
+      printf '%s' "$base"
+      return 0
+    fi
+    legacy="$dir/$svc_slug"
+    if [ -f "$legacy.secret" ]; then
+      if [ ! -f "$legacy.account" ] || [ "$account" = "$(cat "$legacy.account")" ]; then
+        printf '%s' "$legacy"
+        return 0
+      fi
+    fi
+    return 1
+  fi
+  if [ -f "$dir/$svc_slug.secret" ]; then
+    printf '%s' "$dir/$svc_slug"
+    return 0
+  fi
+  for candidate in "$dir/${svc_slug}__"*.secret; do
+    if [ -f "$candidate" ]; then
+      printf '%s' "${candidate%.secret}"
+      return 0
+    fi
+  done
+  return 1
+}
 
 case "$cmd" in
   find-generic-password)
-    if [ ! -f "$item" ]; then
-      echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
-      exit 44
-    fi
-    if [ -n "$account" ] && [ -f "$acctfile" ] && [ "$account" != "$(cat "$acctfile")" ]; then
+    base=$(find_existing_base) || base=""
+    if [ -z "$base" ] || [ ! -f "$base.secret" ]; then
       echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
       exit 44
     fi
     if [ "$want_secret" = "1" ]; then
-      cat "$item"
+      cat "$base.secret"
       echo ""
     fi
     exit 0
     ;;
   add-generic-password)
-    printf '%s' "$secret" > "$item"
-    printf '%s' "$account" > "$acctfile"
+    base=$(resolve_item_path)
+    printf '%s' "$secret" > "$base.secret"
+    printf '%s' "$account" > "$base.account"
     exit 0
     ;;
   delete-generic-password)
-    if [ ! -f "$item" ]; then
+    base=$(find_existing_base) || base=""
+    if [ -z "$base" ] || [ ! -f "$base.secret" ]; then
       echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
       exit 44
     fi
-    if [ -n "$account" ] && [ -f "$acctfile" ] && [ "$account" != "$(cat "$acctfile")" ]; then
-      echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
-      exit 44
-    fi
-    rm -f "$item" "$acctfile"
+    rm -f "$base.secret" "$base.account"
     exit 0
     ;;
 esac
@@ -130,11 +163,18 @@ func FakeKeychain(t *testing.T) string {
 	return items
 }
 
+func fakeKeychainBase(dir, service, account string) string {
+	if service == keychain.ClaudeService || account == "" {
+		return filepath.Join(dir, slugify(service))
+	}
+	return filepath.Join(dir, slugify(service)+"__"+slugify(account))
+}
+
 // FakeKeychainStore writes an item into the fake keychain as if the tool that
 // owns it had put it there.
 func FakeKeychainStore(t *testing.T, dir, service, account, secret string) {
 	t.Helper()
-	base := filepath.Join(dir, slugify(service))
+	base := fakeKeychainBase(dir, service, account)
 	if err := os.WriteFile(base+".secret", []byte(secret), 0o600); err != nil {
 		t.Fatalf("seed fake keychain item: %v", err)
 	}
@@ -149,7 +189,34 @@ func FakeKeychainStore(t *testing.T, dir, service, account, secret string) {
 // exists at all.
 func FakeKeychainRead(t *testing.T, dir, service string) (string, bool) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(dir, slugify(service)+".secret"))
+	legacy := filepath.Join(dir, slugify(service)+".secret")
+	if data, err := os.ReadFile(legacy); err == nil {
+		return string(data), true
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("read fake keychain item: %v", err)
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, slugify(service)+"__*.secret"))
+	if err != nil {
+		t.Fatalf("glob fake keychain items: %v", err)
+	}
+	if len(matches) == 0 {
+		return "", false
+	}
+	data, err := os.ReadFile(matches[0])
+	if os.IsNotExist(err) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatalf("read fake keychain item: %v", err)
+	}
+	return string(data), true
+}
+
+// FakeKeychainReadAccount returns the secret stored for (service, account), and
+// whether that specific account item exists.
+func FakeKeychainReadAccount(t *testing.T, dir, service, account string) (string, bool) {
+	t.Helper()
+	data, err := os.ReadFile(fakeKeychainBase(dir, service, account) + ".secret")
 	if os.IsNotExist(err) {
 		return "", false
 	}

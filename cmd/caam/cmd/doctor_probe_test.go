@@ -931,3 +931,28 @@ func TestAgyKeychainDoctorAndPathsStatus(t *testing.T) {
 		t.Fatalf("toolKeychainPathStatus(agy) with GEMINI_HOME = %q, want empty", status)
 	}
 }
+
+func TestAgyUnifiedKeychainDoctorAndPathsStatus(t *testing.T) {
+	items := testutil.FakeKeychain(t)
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_HOME", "")
+
+	unified := `{"auth_method":"consumer","unified":true,"id_token_email":"u@example.com","token":{"access_token":"SYNTHETIC"}}`
+	testutil.FakeKeychainStore(t, items, keychain.AgyService, keychain.AgyUnifiedAccount, string(keychain.EncodeGoKeyringSecret([]byte(unified))))
+	if err := os.WriteFile(filepath.Join(home, ".gemini", keychain.AgyUnifiedSessionFlag), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	check := checkAgyKeychain()
+	if check == nil || check.Status != "pass" || !strings.Contains(check.Message, keychain.AgyUnifiedAccount) {
+		t.Fatalf("checkAgyKeychain() unified = %+v, want pass mentioning %q", check, keychain.AgyUnifiedAccount)
+	}
+	status, label, _ := toolKeychainPathStatus("agy")
+	if status != "exists" || !strings.Contains(label, keychain.AgyUnifiedAccount) {
+		t.Fatalf("toolKeychainPathStatus(agy) unified = (%q, %q), want exists mentioning %q", status, label, keychain.AgyUnifiedAccount)
+	}
+}

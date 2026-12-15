@@ -18,6 +18,7 @@ import (
 
 	"github.com/Dicklesworthstone/coding_agent_account_manager/internal/authfile"
 	"github.com/Dicklesworthstone/coding_agent_account_manager/internal/health"
+	"github.com/Dicklesworthstone/coding_agent_account_manager/internal/keychain"
 )
 
 // AgyFetcher reads the native quota command in a private home containing only
@@ -41,7 +42,11 @@ func agySupportedOS(goos string) bool {
 
 func NewAgyFetcher() *AgyFetcher { return &AgyFetcher{} }
 
-const agyCredentialName = "antigravity-oauth-token"
+const agyCredentialName = authfile.AgyTokenFile
+
+func isAgyCredentialName(name string) bool {
+	return authfile.IsAgyTokenFilename(name)
+}
 
 func (f *AgyFetcher) Fetch(ctx context.Context, locator string) (*UsageInfo, error) {
 	info := &UsageInfo{Provider: "agy", Source: SourceAPI, FetchedAt: time.Now(), QuotaStatus: QuotaUnavailable}
@@ -67,7 +72,7 @@ func (f *AgyFetcher) Fetch(ctx context.Context, locator string) (*UsageInfo, err
 		}
 	} else {
 		path, ok := strings.CutPrefix(locator, "agy-file:")
-		if !ok || path == "" || filepath.Base(path) != agyCredentialName {
+		if !ok || path == "" || !isAgyCredentialName(filepath.Base(path)) {
 			return fail("agy quota requires the selected Antigravity credential file")
 		}
 		auth, unchanged, err = authfile.CaptureIsolatedFile(path, authfile.MaxDiscoveryFileBytes)
@@ -148,7 +153,14 @@ func (f *AgyFetcher) fetchCaptured(ctx context.Context, auth []byte, unchanged f
 	if _, err := agyAccessOnlyAuth(auth, time.Now()); err != nil {
 		return fail(err.Error())
 	}
-	if err := os.WriteFile(filepath.Join(dir, agyCredentialName), accessOnly, 0600); err != nil {
+	if keychain.IsUnifiedAgyPayload(accessOnly) {
+		if err := os.WriteFile(filepath.Join(dir, authfile.AgyUnifiedTokenFile), accessOnly, 0600); err != nil {
+			return fail("cannot stage selected agy access credential")
+		}
+		if err := os.WriteFile(filepath.Join(dir, authfile.AgyUnifiedTokenSessionFile), nil, 0600); err != nil {
+			return fail("cannot stage selected agy access credential")
+		}
+	} else if err := os.WriteFile(filepath.Join(dir, agyCredentialName), accessOnly, 0600); err != nil {
 		return fail("cannot stage selected agy access credential")
 	}
 	queryCtx, cancelQuery := context.WithTimeout(ctx, 30*time.Second)
@@ -275,6 +287,12 @@ func agyAccessOnlyAuth(data []byte, now time.Time) ([]byte, error) {
 		return out
 	}
 	out := filter(root)
+	if rawUnified, present := root["unified"]; present {
+		var unified bool
+		if json.Unmarshal(rawUnified, &unified) == nil && unified {
+			out["unified"] = json.RawMessage("true")
+		}
+	}
 	if nestedGrant != nil {
 		// A nested grant is authoritative; do not carry ignored outer access
 		// aliases into a native reader that may use a different precedence.

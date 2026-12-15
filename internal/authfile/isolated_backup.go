@@ -581,7 +581,16 @@ func captureIsolatedAgy(profileRoot string) (*isolatedBackupSource, error) {
 		}
 		s.dirs = append(s.dirs, dir)
 	}
-	token, err := readIsolatedSourceFile(filepath.Join(s.configDir, agyTokenFile), true, MaxDiscoveryFileBytes)
+	sessionMarker, err := readIsolatedSourceFile(filepath.Join(s.configDir, AgyUnifiedTokenSessionFile), false, MaxDiscoveryFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	var token *isolatedSourceFile
+	if sessionMarker.info != nil {
+		token, err = readIsolatedSourceFile(filepath.Join(s.configDir, AgyUnifiedTokenFile), true, MaxDiscoveryFileBytes)
+	} else {
+		token, err = readIsolatedSourceFile(filepath.Join(s.configDir, agyTokenFile), true, MaxDiscoveryFileBytes)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -591,7 +600,7 @@ func captureIsolatedAgy(profileRoot string) (*isolatedBackupSource, error) {
 	// This token alone authenticates agy. The shared google_accounts.json and
 	// oauth_creds.json may belong to a separate Gemini login; settings.json is
 	// machine policy. None can supply, relabel, or supplement this grant.
-	s.observed = []*isolatedSourceFile{token}
+	s.observed = []*isolatedSourceFile{sessionMarker, token}
 	s.files = []isolatedSnapshotFile{{agyTokenFile, token.path, token.data}}
 	if err := s.unchanged(); err != nil {
 		return nil, err

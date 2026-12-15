@@ -845,13 +845,13 @@ func ParseGrokExpiry(authPath string) (*ExpiryInfo, error) {
 // agy itself, so a short access TTL is not a fault. caam does not refresh agy.
 func ParseAgyExpiry(path string) (*ExpiryInfo, error) {
 	if path == "" && keychain.AgyEnabled() {
-		data, err := keychain.ReadAgy()
+		account, data, err := keychain.ReadAgyWithAccount()
 		if err == nil {
 			info, parseErr := ParseAgyToken(data)
 			if parseErr != nil {
 				return nil, parseErr
 			}
-			info.Source = "keychain:" + keychain.AgyService + "/" + keychain.AgyAccount
+			info.Source = "keychain:" + keychain.AgyService + "/" + account
 			return info, nil
 		}
 		if !errors.Is(err, keychain.ErrNotFound) && !errors.Is(err, keychain.ErrNoKeychain) {
@@ -867,7 +867,7 @@ func ParseAgyExpiry(path string) (*ExpiryInfo, error) {
 		if geminiHome == "" {
 			geminiHome = filepath.Join(home, ".gemini")
 		}
-		path = filepath.Join(geminiHome, "antigravity-cli", "antigravity-oauth-token")
+		path = authfile.ResolveAgyTokenPath(filepath.Join(geminiHome, "antigravity-cli"))
 	}
 	data, err := readBoundedAuthFile(path, authfile.MaxDiscoveryFileBytes)
 	if err != nil {
@@ -1640,7 +1640,7 @@ func ParseCapturedExpiry(provider, name string, data []byte) (*ExpiryInfo, error
 			}
 		}
 	case "agy":
-		if name != "antigravity-oauth-token" {
+		if !authfile.IsAgyTokenFilename(name) {
 			return nil, ErrNoExpiry
 		}
 		if authfile.ValidateAgyGrant(data) != nil {

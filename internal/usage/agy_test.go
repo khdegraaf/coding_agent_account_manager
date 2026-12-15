@@ -518,4 +518,29 @@ func TestAgyMacOSVersionGatedIsolatedProbeAndFailClosed(t *testing.T) {
 			t.Fatalf("windows probe should fail closed before running agy: %v", err)
 		}
 	})
+
+	t.Run("unified_token_stages_unified_file_and_session_marker", func(t *testing.T) {
+		dir := t.TempDir()
+		unifiedToken := `{"auth_method":"consumer","unified":true,"id_token_email":"u@example.test","token":{"access_token":"synthetic-unified-access","refresh_token":"synthetic-unified-renewal","token_type":"Bearer","expiry":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}}`
+		for _, fname := range []string{"antigravity-oauth-token", "antigravity-oauth-token-unified"} {
+			path := filepath.Join(dir, fname)
+			if err := os.WriteFile(path, []byte(unifiedToken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			observed := filepath.Join(t.TempDir(), "staged-unified.json")
+			action := "[ -f \"$GEMINI_HOME/antigravity-cli/antigravity-oauth-token-unified-session\" ] || exit 91\n" +
+				"[ ! -e \"$GEMINI_HOME/antigravity-cli/antigravity-oauth-token\" ] || exit 92\n" +
+				"cat \"$GEMINI_HOME/antigravity-cli/antigravity-oauth-token-unified\" > " + agyShellQuote(observed) + "\n" +
+				"printf '%s' " + agyShellQuote(agyQuotaFixture(time.Now()))
+			bin, _ := fakeAgyQuotaCLI(t, "1.5.31", action)
+			u, err := (&AgyFetcher{Bin: bin, goos: "darwin"}).Fetch(context.Background(), "agy-file:"+path)
+			if err != nil || !u.NumericQuotaKnown() || u.AvailabilityScoreForModel("gemini") != 40 {
+				t.Fatalf("unified probe (%s) failed: %+v, %v", fname, u, err)
+			}
+			staged, err := os.ReadFile(observed)
+			if err != nil || !strings.Contains(string(staged), `"unified":true`) || !strings.Contains(string(staged), "synthetic-unified-access") || strings.Contains(string(staged), "renewal") {
+				t.Fatalf("staged unified credential (%s) = %q (err=%v), want unified access-only without refresh token", fname, staged, err)
+			}
+		}
+	})
 }

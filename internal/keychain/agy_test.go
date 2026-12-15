@@ -142,3 +142,97 @@ func TestAgyKeychainRejectsInvalidAndLocked(t *testing.T) {
 		t.Fatalf("ReadAgy against locked keychain = %v, want ErrDenied", err)
 	}
 }
+
+func TestAgyUnifiedKeychainRoundTripAndSlotSwitching(t *testing.T) {
+	items := testutil.FakeKeychain(t)
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(filepath.Join(home, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_HOME", "")
+
+	unifiedA := `{"auth_method":"consumer","unified":true,"id_token_email":"a@example.com","token":{"access_token":"SYNTHETIC-U-A","refresh_token":"SYNTHETIC-R-A"}}`
+	unifiedB := `{"auth_method":"consumer","unified":true,"id_token_email":"b@example.com","token":{"access_token":"SYNTHETIC-U-B","refresh_token":"SYNTHETIC-R-B"}}`
+	legacy := `{"auth_method":"oauth","token":"SYNTHETIC-LEGACY"}`
+
+	// Seed BOTH legacy and unified items, with the unified session marker present:
+	// ReadAgyWithAccount must select the active unified slot over the stale legacy slot.
+	testutil.FakeKeychainStore(t, items, keychain.AgyService, keychain.AgyAccount, string(keychain.EncodeGoKeyringSecret([]byte(legacy))))
+	testutil.FakeKeychainStore(t, items, keychain.AgyService, keychain.AgyUnifiedAccount, string(keychain.EncodeGoKeyringSecret([]byte(unifiedA))))
+	sessionFlag := filepath.Join(home, ".gemini", keychain.AgyUnifiedSessionFlag)
+	if err := os.WriteFile(sessionFlag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	acct, got, err := keychain.ReadAgyWithAccount()
+	if err != nil || acct != keychain.AgyUnifiedAccount || string(got) != unifiedA {
+		t.Fatalf("ReadAgyWithAccount() = (%q, %q, %v), want (%q, %q, nil)", acct, got, err, keychain.AgyUnifiedAccount, unifiedA)
+	}
+
+	// WriteAgy with a unified payload updates antigravity-unified, keeps the session
+	// marker, and removes any stale legacy antigravity item.
+	if err := keychain.WriteAgy([]byte(unifiedB)); err != nil {
+		t.Fatalf("WriteAgy(unifiedB): %v", err)
+	}
+	if _, ok := testutil.FakeKeychainReadAccount(t, items, keychain.AgyService, keychain.AgyAccount); ok {
+		t.Fatal("WriteAgy(unified) left stale legacy antigravity item in keychain")
+	}
+	if _, ok := testutil.FakeKeychainReadAccount(t, items, keychain.AgyService, keychain.AgyUnifiedAccount); !ok {
+		t.Fatal("WriteAgy(unified) did not write antigravity-unified item")
+	}
+	if st, err := os.Stat(sessionFlag); err != nil || st.IsDir() {
+		t.Fatalf("WriteAgy(unified) missing session marker %s: %v", sessionFlag, err)
+	}
+	acct, got, err = keychain.ReadAgyWithAccount()
+	if err != nil || acct != keychain.AgyUnifiedAccount || string(got) != unifiedB {
+		t.Fatalf("ReadAgyWithAccount() after unified write = (%q, %q, %v)", acct, got, err)
+	}
+
+	// Fallback: even if the session marker is absent, ReadAgyWithAccount still finds
+	// antigravity-unified when legacy antigravity is missing.
+	if err := os.Remove(sessionFlag); err != nil {
+		t.Fatal(err)
+	}
+	acct, got, err = keychain.ReadAgyWithAccount()
+	if err != nil || acct != keychain.AgyUnifiedAccount || string(got) != unifiedB {
+		t.Fatalf("ReadAgyWithAccount() fallback = (%q, %q, %v), want unified", acct, got, err)
+	}
+
+	// Switching back to a legacy payload writes antigravity, deletes antigravity-unified,
+	// and ensures the unified session marker is absent.
+	if err := os.WriteFile(sessionFlag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := keychain.WriteAgy([]byte(legacy)); err != nil {
+		t.Fatalf("WriteAgy(legacy): %v", err)
+	}
+	if _, ok := testutil.FakeKeychainReadAccount(t, items, keychain.AgyService, keychain.AgyUnifiedAccount); ok {
+		t.Fatal("WriteAgy(legacy) left stale antigravity-unified item in keychain")
+	}
+	if _, err := os.Stat(sessionFlag); !os.IsNotExist(err) {
+		t.Fatalf("WriteAgy(legacy) left unified session marker behind: %v", err)
+	}
+	acct, got, err = keychain.ReadAgyWithAccount()
+	if err != nil || acct != keychain.AgyAccount || string(got) != legacy {
+		t.Fatalf("ReadAgyWithAccount() after legacy write = (%q, %q, %v)", acct, got, err)
+	}
+
+	// DeleteAgy clears both slots and the session marker.
+	if err := keychain.WriteAgy([]byte(unifiedA)); err != nil {
+		t.Fatal(err)
+	}
+	testutil.FakeKeychainStore(t, items, keychain.AgyService, keychain.AgyAccount, string(keychain.EncodeGoKeyringSecret([]byte(legacy))))
+	if err := keychain.DeleteAgy(); err != nil {
+		t.Fatalf("DeleteAgy(): %v", err)
+	}
+	if _, ok := testutil.FakeKeychainReadAccount(t, items, keychain.AgyService, keychain.AgyUnifiedAccount); ok {
+		t.Fatal("DeleteAgy() left antigravity-unified in keychain")
+	}
+	if _, ok := testutil.FakeKeychainReadAccount(t, items, keychain.AgyService, keychain.AgyAccount); ok {
+		t.Fatal("DeleteAgy() left legacy antigravity in keychain")
+	}
+	if _, err := os.Stat(sessionFlag); !os.IsNotExist(err) {
+		t.Fatalf("DeleteAgy() left session marker behind: %v", err)
+	}
+}

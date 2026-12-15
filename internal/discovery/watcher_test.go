@@ -1974,3 +1974,30 @@ func TestWatcherRuntime_KeychainRotationWithoutFileEvents(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, profiles, 2)
 }
+
+func TestWatcherRuntime_UnifiedAgyFileBacked(t *testing.T) {
+	home, vault := runtimeWatcherHome(t)
+	t.Setenv("GEMINI_HOME", filepath.Join(home, ".gemini"))
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+	discoveries := make(chan runtimeDiscovery, 4)
+	watcher, err := NewWatcher(vault, WatcherConfig{
+		Providers: []string{"agy"}, DebounceInterval: 20 * time.Millisecond, PollInterval: 30 * time.Millisecond,
+		OnDiscovery: func(provider, profile string, _ *identity.Identity) {
+			discoveries <- runtimeDiscovery{provider, profile}
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, watcher.Start(context.Background()))
+	t.Cleanup(func() { require.NoError(t, watcher.Stop()) })
+
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	const unified = `{"auth_method":"consumer","unified":true,"id_token_email":"unified-watch@example.com","token":{"access_token":"synthetic-watch-u","refresh_token":"synthetic-watch-r","expiry":"2030-01-01T00:00:00Z"}}`
+	writeWatcherFile(t, filepath.Join(cliDir, authfile.AgyUnifiedTokenFile), unified)
+	writeWatcherFile(t, filepath.Join(cliDir, authfile.AgyUnifiedTokenSessionFile), "")
+
+	got := runtimeWaitDiscovery(t, discoveries)
+	assert.Equal(t, "agy", got.provider)
+	assert.Equal(t, "unified-watch@example.com", got.profile)
+	saved := readWatcherFile(t, vault.BackupPath("agy", "unified-watch@example.com", authfile.AgyTokenFile))
+	assert.Equal(t, unified, saved)
+}

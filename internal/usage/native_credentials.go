@@ -23,8 +23,8 @@ import (
 func NativeCredentialLocator(provider, authPath string) (string, error) {
 	switch provider {
 	case "agy":
-		if filepath.Base(authPath) != agyCredentialName {
-			return "", fmt.Errorf("agy credential must be antigravity-oauth-token")
+		if !isAgyCredentialName(filepath.Base(authPath)) {
+			return "", fmt.Errorf("agy credential must be antigravity-oauth-token or antigravity-oauth-token-unified")
 		}
 		data, _, err := authfile.CaptureIsolatedFile(authPath, authfile.MaxDiscoveryFileBytes)
 		if err != nil || authfile.ValidateCredentialData(provider, agyCredentialName, data) != nil {
@@ -118,7 +118,7 @@ func newAgyLiveCredentialLocator(authPath, savedPath string) (string, error) {
 		return "", fmt.Errorf("cannot resolve live agy credential path")
 	}
 	savedPath, err = filepath.Abs(savedPath)
-	if err != nil || filepath.Base(authPath) != agyCredentialName || filepath.Base(savedPath) != agyCredentialName {
+	if err != nil || !isAgyCredentialName(filepath.Base(authPath)) || !isAgyCredentialName(filepath.Base(savedPath)) {
 		return "", fmt.Errorf("agy live quota requires the selected native and saved Antigravity credential files")
 	}
 	saved, savedCheck, err := authfile.CaptureIsolatedFile(savedPath, authfile.MaxDiscoveryFileBytes)
@@ -148,7 +148,9 @@ func agyLiveFileAuthority(authPath string) error {
 		return fmt.Errorf("agy live quota inspection requires Linux or macOS file-backed credentials; use /usage inside the selected agy account")
 	}
 	home, err := os.UserHomeDir()
-	if err != nil || (keychain.AgyEnabled() && filepath.Clean(authPath) == filepath.Join(home, ".gemini", "antigravity-cli", agyCredentialName)) {
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	cleanAuth := filepath.Clean(authPath)
+	if err != nil || (keychain.AgyEnabled() && (cleanAuth == filepath.Join(cliDir, authfile.AgyTokenFile) || cleanAuth == filepath.Join(cliDir, authfile.AgyUnifiedTokenFile))) {
 		return fmt.Errorf("agy live quota cannot read a file mirror selected by the native keychain")
 	}
 	return nil
@@ -170,7 +172,7 @@ func captureAgyLiveCredential(locator string) ([]byte, func() error, error) {
 
 func (s agyLiveCredential) capture() ([]byte, func() error, error) {
 	if !filepath.IsAbs(s.AuthPath) || !filepath.IsAbs(s.SavedPath) ||
-		filepath.Base(s.AuthPath) != agyCredentialName || filepath.Base(s.SavedPath) != agyCredentialName ||
+		!isAgyCredentialName(filepath.Base(s.AuthPath)) || !isAgyCredentialName(filepath.Base(s.SavedPath)) ||
 		strings.ContainsAny(s.AuthPath+s.SavedPath, "\r\n\x00") || len(s.SavedDigest) != sha256.Size*2 {
 		return nil, nil, fmt.Errorf("invalid live agy credential source")
 	}

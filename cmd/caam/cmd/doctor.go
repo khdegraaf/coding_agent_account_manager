@@ -1124,10 +1124,10 @@ func checkAgyKeychain() *CheckResult {
 		return nil
 	}
 	check := &CheckResult{Name: "agy keychain"}
-	switch _, err := keychain.ReadAgy(); {
+	switch account, _, err := keychain.ReadAgyWithAccount(); {
 	case err == nil:
 		check.Status = "pass"
-		check.Message = fmt.Sprintf("%q/%q readable in the login keychain", keychain.AgyService, keychain.AgyAccount)
+		check.Message = fmt.Sprintf("%q/%q readable in the login keychain", keychain.AgyService, account)
 	case errors.Is(err, keychain.ErrNoKeychain):
 		return nil
 	case errors.Is(err, keychain.ErrNotFound):
@@ -1135,7 +1135,7 @@ func checkAgyKeychain() *CheckResult {
 		if _, lookErr := osexec.LookPath("agy"); lookErr != nil {
 			return nil
 		}
-		if _, statErr := os.Stat(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "antigravity-oauth-token")); statErr == nil {
+		if _, statErr := os.Stat(authfile.ResolveAgyTokenPath(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli"))); statErr == nil {
 			return nil
 		}
 		check.Status = "warn"
@@ -1525,7 +1525,7 @@ func checkTokenValidation() []CheckResult {
 				credentialPath := ""
 				switch providerID {
 				case "agy":
-					credentialPath = filepath.Join(prof.HomePath(), ".gemini", "antigravity-cli", "antigravity-oauth-token")
+					credentialPath = authfile.ResolveAgyTokenPath(filepath.Join(prof.HomePath(), ".gemini", "antigravity-cli"))
 				case "grok":
 					credentialPath = filepath.Join(prof.HomePath(), ".grok", "auth.json")
 				case "opencode":

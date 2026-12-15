@@ -1004,6 +1004,51 @@ func TestIsolatedAgyVaultHandoff(t *testing.T) {
 	}
 }
 
+func TestIsolatedAgyUnifiedVaultHandoff(t *testing.T) {
+	const token = `{"auth_method":"consumer","unified":true,"id_token_email":"unified@example.test","token":{"access_token":"isolated-unified-access","refresh_token":"isolated-unified-refresh","expiry":"2030-01-01T00:00:00Z"}}`
+	root := filepath.Join(t.TempDir(), "profiles", "agy", "unified-iso")
+	putIsolatedTestFile(t, filepath.Join(root, "profile.json"), fmt.Sprintf(`{"name":"unified-iso","provider":"agy","auth_mode":"oauth","base_path":%q}`, root))
+	cliDir := filepath.Join(root, "home", ".gemini", "antigravity-cli")
+	unifiedPath := filepath.Join(cliDir, AgyUnifiedTokenFile)
+	sessionPath := filepath.Join(cliDir, AgyUnifiedTokenSessionFile)
+	putIsolatedTestFile(t, unifiedPath, token)
+	putIsolatedTestFile(t, sessionPath, "")
+	// Stale legacy file must be ignored while the unified session marker is present.
+	putIsolatedTestFile(t, filepath.Join(cliDir, agyTokenFile), `{"auth_method":"oauth","token":"stale-legacy"}`)
+
+	live := t.TempDir()
+	t.Setenv("GEMINI_HOME", live)
+	v := NewVault(t.TempDir())
+
+	if err := v.BackupIsolatedAgy(root, "saved-unified"); err != nil {
+		t.Fatalf("BackupIsolatedAgy(unified): %v", err)
+	}
+	if got, err := os.ReadFile(v.BackupPath("agy", "saved-unified", agyTokenFile)); err != nil || string(got) != token {
+		t.Fatalf("vault token = %q (err=%v), want %q", got, err, token)
+	}
+	metadata, err := os.ReadFile(v.BackupPath("agy", "saved-unified", "meta.json"))
+	var provenance struct {
+		Type  string   `json:"source_type"`
+		Paths []string `json:"original_paths"`
+	}
+	if err != nil || json.Unmarshal(metadata, &provenance) != nil || provenance.Type != "isolated-profile" || !reflect.DeepEqual(provenance.Paths, []string{unifiedPath}) {
+		t.Fatalf("snapshot lost unified isolated provenance: %v (%s)", err, metadata)
+	}
+
+	// Restoring to file-backed GEMINI_HOME publishes the unified slot + session marker.
+	if err := v.Restore(AntigravityAuthFiles(), "saved-unified"); err != nil {
+		t.Fatalf("Restore(saved-unified): %v", err)
+	}
+	liveUnified := filepath.Join(live, "antigravity-cli", AgyUnifiedTokenFile)
+	liveSession := filepath.Join(live, "antigravity-cli", AgyUnifiedTokenSessionFile)
+	if got, err := os.ReadFile(liveUnified); err != nil || string(got) != token {
+		t.Fatalf("restored unified token = %q (err=%v), want %q", got, err, token)
+	}
+	if _, err := os.Stat(liveSession); err != nil {
+		t.Fatalf("restored unified session marker missing: %v", err)
+	}
+}
+
 func TestIsolatedAgyRejectsAmbiguousPortableGrants(t *testing.T) {
 	for _, token := range []string{
 		`{"token":"first","token":"second"}`,
