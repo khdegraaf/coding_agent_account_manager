@@ -69,6 +69,54 @@ esac
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+func TestLimitsAgyEmptyVaultHint(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, source, format string
+		system, wantHint            bool
+	}{
+		{name: "empty", format: "table", wantHint: true},
+		{name: "system only", format: "table", system: true, wantHint: true},
+		{name: "model filter", model: "gemini", format: "table", system: true, wantHint: true},
+		{name: "machine output", model: "gemini", format: "json", system: true},
+		{name: "explicit isolated", format: "table", source: "isolated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CAAM_HOME", t.TempDir())
+			oldVault := vault
+			vault = authfile.NewVault(t.TempDir())
+			t.Cleanup(func() { vault = oldVault })
+			if tc.system {
+				if err := os.MkdirAll(vault.ProfilePath("agy", "_recovery"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := quotaAdviceCommand("", tc.model, false)
+			for flag, value := range map[string]string{"source": tc.source, "format": tc.format} {
+				if err := cmd.Flags().Set(flag, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var output bytes.Buffer
+			cmd.SetOut(&output)
+			if err := runLimits(cmd, []string{"agy"}); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.TrimSpace(output.String())
+			if tc.wantHint {
+				for _, part := range []string{"No eligible Antigravity vault profiles", "caam ls agy", "[system]", "agy usage", "/usage"} {
+					if !strings.Contains(got, part) {
+						t.Errorf("missing %q in %q", part, got)
+					}
+				}
+			} else if tc.format == "json" && got != "[]" {
+				t.Errorf("unexpected JSON %q", got)
+			} else if strings.Contains(got, "agy usage") {
+				t.Errorf("unexpected default vault hint in %q", got)
+			}
+		})
+	}
+}
+
 func TestLimitsAgyNativeQuotaAndModelSelection(t *testing.T) {
 	setupAgyQuotaProfiles(t)
 	cmd := quotaAdviceCommand("", "gemini", false)
