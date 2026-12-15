@@ -37,6 +37,11 @@ to estimate token burn rate and predict when limits will be hit.
 
 Live limit fetching is available for claude, codex, grok, cursor, and agy.
 
+By default, limits checks eligible saved vault profiles. Recovery snapshots
+marked [system] in caam ls are excluded. For the current Antigravity login
+without a saved profile, use agy usage (1.5.22+) or /usage inside agy.
+--model selects a quota group, not a login.
+
 On Linux (agy >= 1.1.11) and macOS (agy >= 1.5.22), Antigravity quota is read
 through the native agy CLI in a private home with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 and only the selected access credential, without renewing its grant, consulting
@@ -398,6 +403,14 @@ func runLimitsWithFetcher(cmd *cobra.Command, args []string, fetcher *usage.Mult
 
 	if showForecast {
 		return renderForecast(out, format, allResults, model)
+	}
+
+	// A working native login can coexist with an empty or recovery-only vault.
+	// Keep the hint scoped to the default agy table and never probe another login.
+	if len(allResults) == 0 && len(providers) == 1 && providers[0] == "agy" &&
+		profileArg == "" && source == "" && (format == "" || strings.EqualFold(format, "table")) {
+		_, err := fmt.Fprintln(out, "No eligible Antigravity vault profiles found. Check 'caam ls agy' ([system] backups are excluded).\nFor the current login, run 'agy usage' (1.5.22+) or /usage inside agy.")
+		return err
 	}
 
 	return renderLimits(out, format, allResults, model)

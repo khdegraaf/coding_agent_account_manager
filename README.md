@@ -1295,6 +1295,16 @@ replication is not yet supported by the automatic transfer protocol: an enabled
 sync pool reports that limitation while preserving the successful local snapshot.
 An explicitly configured `host-local` policy can queue profile metadata.
 
+**Checking the current Antigravity login?** Run `agy usage` (1.5.22+) or
+`/usage` inside agy. No CAAM backup or account switch is required.
+
+By default, `caam limits agy` checks eligible saved vault profiles. Run
+`caam ls agy` to see what is saved. Automatic recovery snapshots marked
+`[system]` are excluded, and isolated profiles need `--source isolated`.
+Even `--source live` requires a saved profile to verify the account against.
+With no matching rows, the plain JSON listing returns `[]` with exit 0.
+Treat that as missing quota data.
+
 On Linux (`agy >= 1.1.11`) and macOS (`agy >= 1.5.22`), `caam limits agy` reads
 the native CLI's five-hour and weekly quota for each model group. Use
 `--model gemini` or `--model claude` to select the Gemini or Claude/GPT group;
